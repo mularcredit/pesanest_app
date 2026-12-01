@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Figtree } from "next/font/google";
+import localFont from "next/font/local";
 
 import {
     PiX, PiCheck, PiArrowsLeftRight,
@@ -13,7 +13,13 @@ import Image from "next/image";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 
-const figtree = Figtree({ subsets: ["latin"], weight: ["400", "500", "600"] });
+// Self-hosted instead of next/font/google — Render's build fetches that font
+// from Google's CDN at build time, which has intermittently failed there.
+const figtree = localFont({
+    src: "../../assets/fonts/figtree-latin-variable.woff2",
+    weight: "400 600",
+    display: "swap",
+});
 
 interface WalletCardProps {
     balance: number;
