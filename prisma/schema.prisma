@@ -772,6 +772,17 @@ model JournalLine {
   debit        Float        @default(0)
   credit       Float        @default(0)
   costCentreId String?
+  // debit/credit above are always the KES (reporting-currency) equivalent, so
+  // trial balance / reports never have to know about foreign currency. When
+  // the real-world transaction was in another currency, these three fields
+  // retain that: currency + the original foreign debit/credit (foreignAmount)
+  // + the rate used to convert it, so e.g. a USD bank account's own balance
+  // and bank reconciliation can read the real USD figure instead of the KES
+  // conversion. currency defaults to "KES", in which case foreignAmount/
+  // exchangeRate stay null and nothing about existing behavior changes.
+  currency      String      @default("KES")
+  foreignAmount Float?
+  exchangeRate  Float?
   account      Account      @relation(fields: [accountId], references: [id])
   costCentre   CostCentre?  @relation(fields: [costCentreId], references: [id])
   entry        JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
@@ -779,6 +790,21 @@ model JournalLine {
   @@index([entryId])
   @@index([accountId])
   @@index([costCentreId])
+}
+
+/// Manually-entered exchange rates (KES per 1 unit of `currency`), used to
+/// convert a foreign-currency transaction into KES for the GL. Append-only:
+/// setting a new rate adds a row rather than overwriting the last one, so
+/// past postings keep using whatever rate was in effect when they were made.
+model ExchangeRate {
+  id            String   @id @default(cuid())
+  currency      String
+  rate          Float
+  effectiveDate DateTime @default(now())
+  createdBy     String?
+  createdAt     DateTime @default(now())
+
+  @@index([currency, effectiveDate])
 }
 
 model Category {

@@ -146,6 +146,7 @@ const menuCategories: MenuCategory[] = [
             { name: "Policies", href: "/dashboard/policies", icon: PiShieldCheck },
             { name: "Data Import", href: "/dashboard/settings/import", icon: PiUploadSimple },
             { name: "Account Security", href: "/dashboard/settings/security", icon: PiLock },
+            { name: "Exchange Rates", href: "/dashboard/settings/exchange-rates", icon: PiCurrencyDollar },
             { name: "System config", href: "/dashboard/settings", icon: PiGear },
             { name: "SMS Notifications", href: "/dashboard/sms", icon: PiDeviceMobile },
         ]
@@ -207,6 +208,7 @@ export function Sidebar({ isOpen = false, onClose, isDesktopCollapsed, onToggleD
             "/dashboard/users": ["USERS.VIEW", "USERS.MANAGE"],
             "/dashboard/settings": ["SETTINGS.MANAGE"],
             "/dashboard/settings/import": ["SETTINGS.MANAGE", "IMPORT.MANAGE"],
+            "/dashboard/settings/exchange-rates": ["SETTINGS.MANAGE"],
             "/dashboard/policies": ["POLICIES.MANAGE", "POLICIES.VIEW"],
             "/dashboard/regions": ["REGIONS.VIEW", "BRANCHES.VIEW"],
             "/dashboard/branches": ["BRANCHES.VIEW", "BRANCHES.MANAGE"],

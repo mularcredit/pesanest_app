@@ -47,6 +47,21 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
         }
     }
 
+    // Changing currency after the account already has posted history would
+    // leave old lines (posted under the old currency) mixed in with new ones
+    // under the new currency, silently misreading the account's balance —
+    // same trap this whole feature exists to close. Require force=true, same
+    // guard shape as archiving.
+    if (body.currency !== undefined && body.currency !== account.currency) {
+        const usage = await (prisma as any).journalLine.count({ where: { accountId: id } });
+        if (usage > 0 && body.force !== true) {
+            return NextResponse.json({
+                error: `Account has ${usage} journal line(s) already posted in ${account.currency}. Set force=true to change its currency anyway — existing lines will NOT be converted.`,
+                usage
+            }, { status: 409 });
+        }
+    }
+
     const updated = await prisma.account.update({
         where: { id },
         data: {
@@ -56,6 +71,7 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
             ...(body.parentId !== undefined && { parentId: body.parentId || null }),
             ...(body.isActive !== undefined && { isActive: body.isActive }),
             ...(body.isArchived !== undefined && { isArchived: body.isArchived, isActive: !body.isArchived }),
+            ...(body.currency !== undefined && { currency: body.currency }),
         }
     });
 

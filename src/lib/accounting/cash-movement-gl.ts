@@ -204,6 +204,13 @@ export async function postPettyCashAdjustment(tx: Tx, params: {
  * Cash moved between two accounts, with any bank charge expensed separately.
  * Dr destination + Dr charges / Cr source (source is debited for the full
  * amount leaving the account, i.e. amount + charges).
+ *
+ * `amount` is read in EACH account's own currency, so this only works
+ * cleanly for a same-currency transfer (the normal case). Used between two
+ * differently-denominated accounts, both legs convert to KES independently
+ * and the entry correctly fails the double-entry check instead of silently
+ * misposting — a true currency exchange (e.g. buying USD with KES) isn't
+ * one "amount" on both sides and needs its own dedicated flow, not this one.
  */
 export async function postTransfer(tx: Tx, params: {
     amount: number;
@@ -218,14 +225,24 @@ export async function postTransfer(tx: Tx, params: {
 }) {
     const charges = params.charges || 0;
 
+    // Each leg carries its own account's real currency — a transfer touching
+    // a foreign-currency account (e.g. the USD bank/equity account) is
+    // converted to KES for the ledger while the real USD figure is kept on
+    // that line (see currency.ts), instead of silently treating the USD
+    // amount as if it were already KES.
+    const [toAccount, fromAccount] = await Promise.all([
+        tx.account.findUnique({ where: { id: params.toAccountId } }),
+        tx.account.findUnique({ where: { id: params.fromAccountId } }),
+    ]);
+
     const lines = [
-        { accountId: params.toAccountId, debit: params.amount, credit: 0, description: 'Funds received' },
-        { accountId: params.fromAccountId, debit: 0, credit: params.amount + charges, description: 'Funds sent' },
+        { accountId: params.toAccountId, debit: params.amount, credit: 0, description: 'Funds received', currency: toAccount?.currency || 'KES' },
+        { accountId: params.fromAccountId, debit: 0, credit: params.amount + charges, description: 'Funds sent', currency: fromAccount?.currency || 'KES' },
     ];
 
     if (charges > 0) {
         const chargeAcct = await findOrCreate(tx, GL_CODES.BANK_CHARGES, 'Bank Charges', 'EXPENSE', 'OPERATING_EXPENSE');
-        lines.push({ accountId: chargeAcct.id, debit: charges, credit: 0, description: 'Transfer charges' });
+        lines.push({ accountId: chargeAcct.id, debit: charges, credit: 0, description: 'Transfer charges', currency: 'KES' });
     }
 
     return postGL(tx, {

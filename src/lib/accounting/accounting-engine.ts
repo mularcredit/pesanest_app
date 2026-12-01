@@ -1,6 +1,7 @@
 
 import prisma from "@/lib/prisma";
 import { resolveTransferLeg } from "./cash-movement-gl";
+import { convertLinesToKes } from "./currency";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -74,7 +75,7 @@ export class AccountingEngine {
             description: string;
             reference?: string;
             receiptUrl?: string | null;
-            lines: { accountId: string; debit: number; credit: number; description?: string; costCentreId?: string }[];
+            lines: { accountId: string; debit: number; credit: number; description?: string; costCentreId?: string; currency?: string }[];
             source?: {
                 expenseId?: string;
                 invoiceId?: string;
@@ -87,28 +88,29 @@ export class AccountingEngine {
             };
             userId?: string;
             reversalOfId?: string;
-            currency?: string;
         }
     ) {
-        // KES-only enforcement — multi-currency requires IAS 21 revaluation (Phase 5+)
-        if (data.currency && data.currency !== 'KES') {
-            throw new Error(`Multi-currency posting not yet supported. All entries must be in KES (received: ${data.currency}).`);
-        }
         // 1. Period guard
         await assertPostingAllowed(data.date);
 
-        // 2. Double-entry validation
-        const totalDebit = data.lines.reduce((sum, line) => sum + line.debit, 0);
-        const totalCredit = data.lines.reduce((sum, line) => sum + line.credit, 0);
+        // 2. Convert any foreign-currency line (e.g. a USD bank/equity account)
+        // to its KES equivalent — see currency.ts. Lines with no currency, or
+        // currency "KES", pass through unchanged.
+        const convertedLines = await convertLinesToKes(prisma as any, data.lines, data.date);
+
+        // 3. Double-entry validation (on the KES-equivalent amounts — the
+        // only numbers every line shares a common unit for)
+        const totalDebit = convertedLines.reduce((sum, line) => sum + line.debit, 0);
+        const totalCredit = convertedLines.reduce((sum, line) => sum + line.credit, 0);
 
         if (Math.abs(totalDebit - totalCredit) > 0.01) {
             throw new Error(`Double Entry Mismatch: Debits (${totalDebit}) != Credits (${totalCredit})`);
         }
 
-        // 3. Gapless sequence number
+        // 4. Gapless sequence number
         const entryNumber = await getNextEntryNumber();
 
-        // 4. Create the entry
+        // 5. Create the entry
         const entry = await (prisma as any).journalEntry.create({
             data: {
                 entryNumber,
@@ -128,11 +130,14 @@ export class AccountingEngine {
                 createdBy: data.userId,
                 status: 'POSTED',
                 lines: {
-                    create: data.lines.map(line => ({
+                    create: convertedLines.map(line => ({
                         accountId: line.accountId,
                         debit: line.debit,
                         credit: line.credit,
                         description: line.description || data.description,
+                        currency: line.currency,
+                        foreignAmount: line.foreignAmount,
+                        exchangeRate: line.exchangeRate,
                         ...(line.costCentreId && { costCentreId: line.costCentreId })
                     }))
                 }
@@ -429,14 +434,16 @@ export class AccountingEngine {
 
         if (!expenseAccount) throw new Error("No GL Account found for this expense category");
 
+        const currency = expense.currency || 'KES';
+
         await this.postJournalEntry({
             date: new Date(),
             description: `Payment for Expense: ${expense.title}`,
             reference: externalReference ? `EXP-${expenseId.substring(0, 8)}-${externalReference}` : `EXP-${expenseId.substring(0, 8)}`,
             source: { expenseId: expense.id },
             lines: [
-                { accountId: expenseAccount.id, debit: expense.amount, credit: 0 },
-                { accountId: paidFromAccountId, debit: 0, credit: expense.amount }
+                { accountId: expenseAccount.id, debit: expense.amount, credit: 0, currency },
+                { accountId: paidFromAccountId, debit: 0, credit: expense.amount, currency }
             ]
         });
     }
@@ -551,6 +558,7 @@ export class AccountingEngine {
         const gross = Number(sale.totalAmount);
         const tax = Number(sale.taxAmount);
         const net = gross - tax;
+        const currency = sale.currency || 'KES';
 
         if (tax > 0) {
             // Ensure Output VAT liability account exists
@@ -568,9 +576,9 @@ export class AccountingEngine {
                 source: { saleId: sale.id },
                 userId,
                 lines: [
-                    { accountId: arAccount.id, debit: gross, credit: 0, description: 'AR — gross invoice' },
-                    { accountId: revenueAccount.id, debit: 0, credit: net, description: 'Revenue — net of VAT' },
-                    { accountId: outputVatAccount.id, debit: 0, credit: tax, description: 'Output VAT' },
+                    { accountId: arAccount.id, debit: gross, credit: 0, description: 'AR — gross invoice', currency },
+                    { accountId: revenueAccount.id, debit: 0, credit: net, description: 'Revenue — net of VAT', currency },
+                    { accountId: outputVatAccount.id, debit: 0, credit: tax, description: 'Output VAT', currency },
                 ]
             });
         }
@@ -582,8 +590,8 @@ export class AccountingEngine {
             source: { saleId: sale.id },
             userId,
             lines: [
-                { accountId: arAccount.id, debit: gross, credit: 0 },
-                { accountId: revenueAccount.id, debit: 0, credit: gross }
+                { accountId: arAccount.id, debit: gross, credit: 0, currency },
+                { accountId: revenueAccount.id, debit: 0, credit: gross, currency }
             ]
         });
     }
@@ -678,14 +686,15 @@ export class AccountingEngine {
         });
 
         try {
+            const currency = asset.currency || 'KES';
             return await this.postJournalEntry({
                 date: asset.purchaseDate,
                 description: `Asset Purchase: ${asset.name}`,
                 reference: `ASSET-${asset.id}`, // human-readable audit trail only — no longer load-bearing for dedup
                 source: { assetId: asset.id },
                 lines: [
-                    { accountId: assetAccount.id, debit: asset.purchasePrice, credit: 0 },
-                    { accountId: bankAccount.id, debit: 0, credit: asset.purchasePrice }
+                    { accountId: assetAccount.id, debit: asset.purchasePrice, credit: 0, currency },
+                    { accountId: bankAccount.id, debit: 0, credit: asset.purchasePrice, currency }
                 ]
             });
         } catch (e: any) {
@@ -767,6 +776,7 @@ export class AccountingEngine {
         const gross = Number(invoice.amount);
         const tax = Number(invoice.taxAmount);
         const net = gross - tax;
+        const currency = invoice.currency || 'KES';
 
         if (tax > 0) {
             let inputVatAccount = await prisma.account.findFirst({ where: { code: '2100' } });
@@ -782,9 +792,9 @@ export class AccountingEngine {
                 reference: invoice.invoiceNumber,
                 source: { invoiceId: invoice.id },
                 lines: [
-                    { accountId: expenseAccount.id, debit: net, credit: 0, description: 'Expense — net of VAT' },
-                    { accountId: inputVatAccount.id, debit: tax, credit: 0, description: 'Input VAT' },
-                    { accountId: apAccount.id, debit: 0, credit: gross, description: 'AP — gross payable' },
+                    { accountId: expenseAccount.id, debit: net, credit: 0, description: 'Expense — net of VAT', currency },
+                    { accountId: inputVatAccount.id, debit: tax, credit: 0, description: 'Input VAT', currency },
+                    { accountId: apAccount.id, debit: 0, credit: gross, description: 'AP — gross payable', currency },
                 ]
             });
         }
@@ -795,8 +805,8 @@ export class AccountingEngine {
             reference: invoice.invoiceNumber,
             source: { invoiceId: invoice.id },
             lines: [
-                { accountId: expenseAccount.id, debit: gross, credit: 0, description: invoice.description || undefined },
-                { accountId: apAccount.id, debit: 0, credit: gross }
+                { accountId: expenseAccount.id, debit: gross, credit: 0, description: invoice.description || undefined, currency },
+                { accountId: apAccount.id, debit: 0, credit: gross, currency }
             ]
         });
     }
@@ -833,6 +843,7 @@ export class AccountingEngine {
         if (!apAccount || !cashAccount) throw new Error("Missing AP (2000) or Cash (1000) Account");
 
         const wht = Number(invoice.whtAmount);
+        const currency = invoice.currency || 'KES';
 
         if (wht > 0) {
             let whtPayableAccount = await prisma.account.findFirst({ where: { code: '2300' } });
@@ -850,9 +861,9 @@ export class AccountingEngine {
                 reference: `PAY-${invoice.invoiceNumber}`,
                 source: { invoiceId: invoice.id },
                 lines: [
-                    { accountId: apAccount.id, debit: paymentAmount, credit: 0, description: 'AP cleared' },
-                    { accountId: cashAccount.id, debit: 0, credit: netCash, description: 'Cash paid (net of WHT)' },
-                    { accountId: whtPayableAccount.id, debit: 0, credit: wht, description: 'WHT withheld — payable to KRA' },
+                    { accountId: apAccount.id, debit: paymentAmount, credit: 0, description: 'AP cleared', currency },
+                    { accountId: cashAccount.id, debit: 0, credit: netCash, description: 'Cash paid (net of WHT)', currency },
+                    { accountId: whtPayableAccount.id, debit: 0, credit: wht, description: 'WHT withheld — payable to KRA', currency },
                 ]
             });
         }
@@ -863,8 +874,8 @@ export class AccountingEngine {
             reference: `PAY-${invoice.invoiceNumber}`,
             source: { invoiceId: invoice.id },
             lines: [
-                { accountId: apAccount.id, debit: paymentAmount, credit: 0 },
-                { accountId: cashAccount.id, debit: 0, credit: paymentAmount }
+                { accountId: apAccount.id, debit: paymentAmount, credit: 0, currency },
+                { accountId: cashAccount.id, debit: 0, credit: paymentAmount, currency }
             ]
         });
     }
@@ -893,13 +904,15 @@ export class AccountingEngine {
 
         if (!cashAccount || !arAccount) throw new Error("Missing Cash (1000) or AR (1200) Account");
 
+        const currency = payment.currency || 'KES';
+
         return this.postJournalEntry({
             date: payment.paymentDate,
             description: `Payment from ${payment.customer.name}${payment.sale ? ` for Invoice #${payment.sale.invoiceNumber}` : ''}`,
             reference,
             lines: [
-                { accountId: cashAccount.id, debit: payment.amount, credit: 0 },
-                { accountId: arAccount.id, debit: 0, credit: payment.amount }
+                { accountId: cashAccount.id, debit: payment.amount, credit: 0, currency },
+                { accountId: arAccount.id, debit: 0, credit: payment.amount, currency }
             ]
         });
     }

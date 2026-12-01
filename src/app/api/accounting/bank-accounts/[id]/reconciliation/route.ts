@@ -29,7 +29,7 @@
 import { auth } from "@/auth";
 import prisma from "@/lib/prisma";
 import { NextResponse } from "next/server";
-import { resolveReconcilableAccount, statementOwnerFilter } from "@/lib/accounting/reconcilable-accounts";
+import { resolveReconcilableAccount, statementOwnerFilter, nativeDebitCredit } from "@/lib/accounting/reconcilable-accounts";
 
 async function requireAdmin(session: any) {
     if (!session?.user?.id) return false;
@@ -116,17 +116,20 @@ export async function GET(req: Request, props: { params: Promise<{ id: string }>
             credit: Number(l.credit),
             balance: l.balance === null || l.balance === undefined ? null : Number(l.balance),
         })),
-        unmatchedGlLines: unmatchedGlLines.map(l => ({
-            id: l.id,
-            entryId: l.entryId,
-            entryNumber: (l.entry as any).entryNumber,
-            date: (l.entry as any).date,
-            description: (l.entry as any).description,
-            reference: (l.entry as any).reference,
-            debit: l.debit,
-            credit: l.credit,
-            net: l.debit - l.credit
-        }))
+        unmatchedGlLines: unmatchedGlLines.map(l => {
+            const { debit, credit } = nativeDebitCredit(l as any);
+            return {
+                id: l.id,
+                entryId: l.entryId,
+                entryNumber: (l.entry as any).entryNumber,
+                date: (l.entry as any).date,
+                description: (l.entry as any).description,
+                reference: (l.entry as any).reference,
+                debit,
+                credit,
+                net: debit - credit
+            };
+        })
     });
 }
 
@@ -188,7 +191,10 @@ async function handlePost(req: Request, props: { params: Promise<{ id: string }>
                 where: { entryId: { in: journalEntryIds }, accountId: account.glAccountId },
             });
             const netByEntry = new Map<string, number>();
-            for (const l of glLines) netByEntry.set(l.entryId, (netByEntry.get(l.entryId) || 0) + (l.debit - l.credit));
+            for (const l of glLines) {
+                const { debit, credit } = nativeDebitCredit(l as any);
+                netByEntry.set(l.entryId, (netByEntry.get(l.entryId) || 0) + (debit - credit));
+            }
 
             const missingEntry = journalEntryIds.find(id => !netByEntry.has(id));
             if (missingEntry) return NextResponse.json({ error: "One or more journal entries not found on this account" }, { status: 404 });
@@ -286,7 +292,8 @@ async function handlePost(req: Request, props: { params: Promise<{ id: string }>
 
             // Find GL lines with matching net amount within ±3 days
             const candidates = availableGlLines.filter(gl => {
-                const glNet = gl.debit - gl.credit;
+                const { debit, credit } = nativeDebitCredit(gl as any);
+                const glNet = debit - credit;
                 const glDate = new Date((gl.entry as any).date).getTime();
                 return Math.abs(glNet - stmtNet) < 0.01 && Math.abs(glDate - stmtDate) <= THREE_DAYS;
             });

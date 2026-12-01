@@ -8,6 +8,7 @@
  */
 
 import { Prisma } from "@/generated/prisma-client";
+import { convertLinesToKes } from "./currency";
 
 type Tx = Prisma.TransactionClient;
 
@@ -37,11 +38,16 @@ export async function postGL(
         description: string;
         reference: string;
         userId?: string;
-        lines: { accountId: string; debit: number; credit: number; description?: string }[];
+        lines: { accountId: string; debit: number; credit: number; description?: string; currency?: string }[];
     }
 ) {
-    const totalDebit = params.lines.reduce((s, l) => s + l.debit, 0);
-    const totalCredit = params.lines.reduce((s, l) => s + l.credit, 0);
+    // Converts any foreign-currency line (e.g. a USD bank/equity account) to
+    // its KES equivalent — see currency.ts. Lines with no currency, or
+    // currency "KES", pass through unchanged.
+    const convertedLines = await convertLinesToKes(tx as any, params.lines, params.date);
+
+    const totalDebit = convertedLines.reduce((s, l) => s + l.debit, 0);
+    const totalCredit = convertedLines.reduce((s, l) => s + l.credit, 0);
     // NaN fails every comparison, so check finiteness before the tolerance test.
     if (!Number.isFinite(totalDebit) || !Number.isFinite(totalCredit)) {
         throw new Error(`Wallet GL: non-numeric amount in journal lines`);
@@ -61,11 +67,14 @@ export async function postGL(
             createdBy: params.userId,
             status: 'POSTED',
             lines: {
-                create: params.lines.map(l => ({
+                create: convertedLines.map(l => ({
                     accountId: l.accountId,
                     debit: l.debit,
                     credit: l.credit,
                     description: l.description || params.description,
+                    currency: l.currency,
+                    foreignAmount: l.foreignAmount,
+                    exchangeRate: l.exchangeRate,
                 }))
             }
         }

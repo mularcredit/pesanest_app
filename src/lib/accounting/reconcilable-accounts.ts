@@ -16,32 +16,33 @@ export type ReconcilableAccount = {
     id: string;
     label: string;
     glAccountId: string;
+    currency: string;
 };
 
 export async function resolveReconcilableAccount(id: string): Promise<ReconcilableAccount | null> {
     const bank = await prisma.bankAccount.findUnique({
         where: { id },
-        select: { id: true, name: true, bankName: true, glAccountId: true },
+        select: { id: true, name: true, bankName: true, glAccountId: true, currency: true },
     });
-    if (bank) return { kind: 'BANK', id: bank.id, label: `${bank.name} — ${bank.bankName}`, glAccountId: bank.glAccountId };
+    if (bank) return { kind: 'BANK', id: bank.id, label: `${bank.name} — ${bank.bankName}`, glAccountId: bank.glAccountId, currency: bank.currency || 'KES' };
 
     const paybill = await prisma.paybillAccount.findUnique({
         where: { id },
         select: { id: true, name: true, paybillNumber: true, glAccountId: true },
     });
-    if (paybill) return { kind: 'PAYBILL', id: paybill.id, label: `${paybill.name} — ${paybill.paybillNumber}`, glAccountId: paybill.glAccountId };
+    if (paybill) return { kind: 'PAYBILL', id: paybill.id, label: `${paybill.name} — ${paybill.paybillNumber}`, glAccountId: paybill.glAccountId, currency: 'KES' };
 
     const wallet = await prisma.wallet.findUnique({
         where: { id },
         select: { id: true, glAccountId: true },
     });
-    if (wallet?.glAccountId) return { kind: 'WALLET', id: wallet.id, label: 'Fahari Wallet', glAccountId: wallet.glAccountId };
+    if (wallet?.glAccountId) return { kind: 'WALLET', id: wallet.id, label: 'Fahari Wallet', glAccountId: wallet.glAccountId, currency: 'KES' };
 
     const paystack = await prisma.paystackAccount.findUnique({
         where: { id },
-        select: { id: true, name: true, glAccountId: true },
+        select: { id: true, name: true, glAccountId: true, currency: true },
     });
-    if (paystack) return { kind: 'PAYSTACK', id: paystack.id, label: paystack.name, glAccountId: paystack.glAccountId };
+    if (paystack) return { kind: 'PAYSTACK', id: paystack.id, label: paystack.name, glAccountId: paystack.glAccountId, currency: paystack.currency || 'KES' };
 
     return null;
 }
@@ -49,4 +50,20 @@ export async function resolveReconcilableAccount(id: string): Promise<Reconcilab
 /** Prisma where-clause fragment for "statements belonging to this account", regardless of kind. */
 export function statementOwnerFilter(accountId: string) {
     return { OR: [{ bankAccountId: accountId }, { paybillAccountId: accountId }, { walletId: accountId }, { paystackAccountId: accountId }] };
+}
+
+/**
+ * A JournalLine's debit/credit are always stored as KES (see currency.ts) —
+ * so for a reconcilable account whose own currency isn't KES, matching
+ * against its bank statement (denominated in that real currency) has to
+ * compare against the line's original foreignAmount instead, or every
+ * comparison would be reading a KES-converted number as if it were the real
+ * foreign-currency figure the bank statement shows.
+ */
+export function nativeDebitCredit(l: { debit: number; credit: number; foreignAmount?: number | null }) {
+    if (l.foreignAmount == null) return { debit: l.debit, credit: l.credit };
+    return {
+        debit: l.debit > 0 ? l.foreignAmount : 0,
+        credit: l.credit > 0 ? l.foreignAmount : 0,
+    };
 }

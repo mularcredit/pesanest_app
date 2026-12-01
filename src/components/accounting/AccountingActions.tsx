@@ -125,7 +125,8 @@ export function AccountingActions({ type, entryId, entryNumber, entryStatus, ini
         name: "",
         type: "EXPENSE",
         subtype: "OPERATING_EXPENSE",
-        description: ""
+        description: "",
+        currency: "KES"
     });
 
     // Account code: auto vs custom
@@ -285,7 +286,7 @@ export function AccountingActions({ type, entryId, entryNumber, entryStatus, ini
     };
 
     const resetAccountForm = () => {
-        setAccountData({ code: '', name: '', type: 'EXPENSE', subtype: defaultSubtype('EXPENSE'), description: '' });
+        setAccountData({ code: '', name: '', type: 'EXPENSE', subtype: defaultSubtype('EXPENSE'), description: '', currency: 'KES' });
         setCodeMode('auto');
         setAutoCode('');
         setCodeSuggestions([]);
@@ -623,6 +624,27 @@ export function AccountingActions({ type, entryId, entryNumber, entryStatus, ini
                                                 <option key={o.value} value={o.label} />
                                             ))}
                                         </datalist>
+                                    </div>
+
+                                    {/* Currency — almost always KES; only change this for an account
+                                        that genuinely holds a foreign-currency balance (e.g. a USD
+                                        equity or bank account), since postings to it convert into KES
+                                        using the rate set under Settings → Exchange Rates. */}
+                                    <div>
+                                        <label className="block text-xs font-semibold text-gray-700 uppercase mb-1.5">Currency</label>
+                                        <CustomSelect
+                                            value={accountData.currency}
+                                            onChange={(val) => setAccountData(prev => ({ ...prev, currency: val }))}
+                                            options={[
+                                                { value: "KES", label: "KES — Kenyan Shilling" },
+                                                { value: "USD", label: "USD — US Dollar" },
+                                                { value: "EUR", label: "EUR — Euro" },
+                                                { value: "GBP", label: "GBP — British Pound" },
+                                                { value: "UGX", label: "UGX — Ugandan Shilling" },
+                                                { value: "TZS", label: "TZS — Tanzanian Shilling" },
+                                            ]}
+                                            className="w-full px-4 h-11 bg-white border border-gray-200 rounded-xl outline-none text-sm font-medium"
+                                        />
                                     </div>
                                 </div>
                             ) : type === "MANUAL_JOURNAL" || type === "EDIT_ENTRY" ? (

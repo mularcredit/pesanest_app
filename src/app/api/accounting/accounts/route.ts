@@ -59,7 +59,8 @@ export async function POST(req: Request) {
                 name: body.name,
                 type: body.type,
                 subtype: body.subtype,
-                description: body.description
+                description: body.description,
+                ...(body.currency && { currency: body.currency })
             }
         });
         return NextResponse.json(account);

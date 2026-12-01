@@ -4,7 +4,7 @@ import Link from 'next/link';
 import prisma from '@/lib/prisma';
 import { BankReconciliationClient } from '@/components/accounting/BankReconciliationClient';
 import { BankAccountPicker } from './BankAccountPicker';
-import { statementOwnerFilter } from '@/lib/accounting/reconcilable-accounts';
+import { statementOwnerFilter, nativeDebitCredit } from '@/lib/accounting/reconcilable-accounts';
 
 const CARD_STYLE: React.CSSProperties = { border: '1px solid rgba(0,0,0,0.09)' };
 
@@ -71,11 +71,18 @@ export default async function BankReconciliationPage({
     // POSTED and VOID both count here: voiding posts an equal-and-opposite
     // reversal rather than erasing the entry, so excluding the voided original
     // would count that reversal's correction twice.
-    const glBalanceAgg = await prisma.journalLine.aggregate({
+    //
+    // Summed via nativeDebitCredit, not a DB-side aggregate — for a
+    // non-KES account the balance needs to read in that account's real
+    // currency (foreignAmount), not the KES-equivalent debit/credit.
+    const glBalanceLines = await prisma.journalLine.findMany({
         where: { accountId: account.glAccountId, entry: { status: { in: ['POSTED', 'VOID'] } } },
-        _sum: { debit: true, credit: true },
+        select: { debit: true, credit: true, foreignAmount: true },
     });
-    const glBalance = (glBalanceAgg._sum.debit || 0) - (glBalanceAgg._sum.credit || 0);
+    const glBalance = glBalanceLines.reduce((sum, l) => {
+        const { debit, credit } = nativeDebitCredit(l);
+        return sum + (debit - credit);
+    }, 0);
 
     // Same "still open" definition the reconciliation API uses: a GL line whose
     // entry has no ReconciliationMatch yet — scoped to matches made against
@@ -168,16 +175,19 @@ export default async function BankReconciliationPage({
                 bankAccountId={account.id}
                 glBalance={glBalance}
                 currency={account.currency}
-                journalLines={unmatchedGlLines.map(line => ({
-                    id: line.id,
-                    entryId: line.entryId,
-                    date: line.entry.date.toISOString(),
-                    description: line.entry.description,
-                    reference: line.entry.reference || '',
-                    debit: line.debit,
-                    credit: line.credit,
-                    amount: line.debit > 0 ? line.debit : -line.credit,
-                }))}
+                journalLines={unmatchedGlLines.map(line => {
+                    const { debit, credit } = nativeDebitCredit(line);
+                    return {
+                        id: line.id,
+                        entryId: line.entryId,
+                        date: line.entry.date.toISOString(),
+                        description: line.entry.description,
+                        reference: line.entry.reference || '',
+                        debit,
+                        credit,
+                        amount: debit > 0 ? debit : -credit,
+                    };
+                })}
                 initialStatementLines={unmatchedStatementLines.map(l => {
                     const credit = Number(l.credit);
                     const debit = Number(l.debit);
