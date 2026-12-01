@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { PiCurrencyDollar, PiPlus, PiClockCounterClockwise } from 'react-icons/pi';
+import { PiCurrencyDollar, PiPlus, PiClockCounterClockwise, PiMagicWand, PiSpinner } from 'react-icons/pi';
 import { useToast } from '@/components/ui/ToastProvider';
 
 const CARD_STYLE: React.CSSProperties = { border: '1px solid rgba(0,0,0,0.09)' };
@@ -34,6 +34,25 @@ export function ExchangeRatesClient({ initialRates, foreignAccounts }: { initial
     const [rate, setRate] = useState('');
     const [effectiveDate, setEffectiveDate] = useState(() => new Date().toISOString().split('T')[0]);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [isFetchingLive, setIsFetchingLive] = useState(false);
+    const [liveAsOf, setLiveAsOf] = useState<string | null>(null);
+
+    const fetchLiveRate = async () => {
+        setIsFetchingLive(true);
+        setLiveAsOf(null);
+        try {
+            const res = await fetch(`/api/accounting/exchange-rates/live?currency=${currency}`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Failed to fetch live rate');
+            setRate(String(data.rate));
+            setLiveAsOf(data.asOf);
+            showToast(`Pulled current market rate for ${currency} — review it, then save`, 'success');
+        } catch (err: any) {
+            showToast(err.message || 'Error fetching live rate', 'error');
+        } finally {
+            setIsFetchingLive(false);
+        }
+    };
 
     const latestByCurrency = useMemo(() => {
         const map = new Map<string, Rate>();
@@ -92,14 +111,14 @@ export function ExchangeRatesClient({ initialRates, foreignAccounts }: { initial
                 <form onSubmit={handleSubmit} className="px-5 py-4 flex flex-wrap items-end gap-3">
                     <div className="w-28">
                         <label className="block text-[11.5px] font-[500] text-gray-500 mb-1.5">Currency</label>
-                        <select value={currency} onChange={e => setCurrency(e.target.value)} className={INPUT_CLASS} style={INPUT_STYLE}>
+                        <select value={currency} onChange={e => { setCurrency(e.target.value); setLiveAsOf(null); }} className={INPUT_CLASS} style={INPUT_STYLE}>
                             {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                     </div>
                     <div className="w-44">
                         <label className="block text-[11.5px] font-[500] text-gray-500 mb-1.5">1 {currency} = KES</label>
                         <input type="number" step="0.01" min="0" required value={rate}
-                            onChange={e => setRate(e.target.value)}
+                            onChange={e => { setRate(e.target.value); setLiveAsOf(null); }}
                             placeholder="e.g. 155.00"
                             className={INPUT_CLASS} style={INPUT_STYLE} />
                     </div>
@@ -109,10 +128,21 @@ export function ExchangeRatesClient({ initialRates, foreignAccounts }: { initial
                             onChange={e => setEffectiveDate(e.target.value)}
                             className={INPUT_CLASS} style={INPUT_STYLE} />
                     </div>
+                    <button type="button" onClick={fetchLiveRate} disabled={isFetchingLive}
+                        className="h-[38px] px-4 rounded-[6px] text-[12.5px] font-[500] text-[#6366F1] bg-indigo-50 hover:bg-indigo-100 transition-colors disabled:opacity-60 flex items-center gap-1.5"
+                        style={{ border: '1px solid rgba(99,102,241,0.25)' }}>
+                        {isFetchingLive ? <PiSpinner className="animate-spin" /> : <PiMagicWand />}
+                        {isFetchingLive ? 'Fetching…' : 'Use current market rate'}
+                    </button>
                     <button type="submit" disabled={isSubmitting}
                         className="h-[38px] px-5 rounded-[6px] text-[12.5px] font-[500] text-white bg-[#6366F1] hover:bg-indigo-600 transition-colors disabled:opacity-60">
                         {isSubmitting ? 'Saving…' : 'Save rate'}
                     </button>
+                    {liveAsOf && (
+                        <p className="w-full text-[11.5px] text-gray-400">
+                            Pulled from the market a moment ago (as of {new Date(liveAsOf).toLocaleString()}) — confirm it looks right, then save.
+                        </p>
+                    )}
                 </form>
             </div>
 
